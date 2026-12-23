@@ -1,0 +1,41 @@
+# Decisions and confirmed facts
+
+## Agreed so far (23 Dec 2026)
+- First version sends email only, on free plans. WhatsApp is parked.
+- Provider: Apify actor `quickcommerceapi/quickcommerce-prices` (free plan).
+  QuickCommerceAPI stays possible as a second adapter.
+- Fee rules are checked in the apps by the admin colleague. 0 means no such fee.
+- No memberships: compare normal prices.
+- Amul Taaza: the 1 L carton for now.
+- Run at about 08:30 IST on weekdays, holidays included.
+
+## Rules in the code
+- A blank fee value makes a total "fees unknown" only when the total needs it.
+  A blank minimum order means there is none.
+- A price flagged "check price" is still used.
+- The comparison tries single items, pairs and threshold-filling groups, from
+  several starting points. It is not exhaustive. On 1,500 random lists near fee
+  thresholds it was never more than Rs 20 above the true cheapest.
+- For the daily run (not built yet): only errors count towards the "more than
+  half failed" rule, not out-of-stock or not-sold-here.
+
+## Provider facts (from public docs, 23 Dec 2026; not tested with a key)
+- Apify: $1.99 per 1,000 items found, $0.99 per 1,000 search results. Free plan
+  $5 a month; services pause when it is used up.
+- Apify rows have no per-order limit field.
+- QuickCommerceAPI: `/v1/item` returns `data.items[]`; Swiggy can return several
+  variants, so match on `item_id`, never take the first.
+- `/v1/items` takes up to 10 IDs per store.
+- Link resolving is documented for all five stores, including share links.
+- Credit packs expire: Rs 500 buys 2,500 credits for 30 days.
+- Stock counts are not reported for Swiggy, BigBasket or Minutes.
+- Docs disagree on whether a "not sold here" reply costs a credit.
+
+## Still unknown
+- Whether provider prices match the apps at the office location.
+- Real out-of-stock and pack-size formats for each store.
+- Whether item IDs are the same on both providers.
+
+## Limits that affect the design
+- At 25 items on 5 stores, weekdays: about 2,750 lookups (about $5.50) a month,
+  just over Apify's free $5.

@@ -1,0 +1,5 @@
+# Local Google sign-in and project files. Never commit these.
+.clasprc.json
+.clasp.json
+.env
+node_modules/
