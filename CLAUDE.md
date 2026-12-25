@@ -5,11 +5,16 @@ Standalone Google Apps Script + Google Sheet. This repository is PUBLIC.
 
 ## Commands
 - `npm test` (Node 22+, built-in `node:test`, no dependencies)
+- `npm run paste` rebuilds `dist/Code.gs` after any change in `src/`
 
 ## Structure
-- `src/logic/` pure logic, no Google services: packs, money, validate, fees, compare
+- `src/main.js` entry points; `src/sheets.js` all Sheet access; `src/config.js` settings
+- `src/logic/` pure logic, no Google services: packs, money, validate, fees, compare,
+  mapping, safe, run, report
+- `dist/Code.gs` generated single file for pasting into Apps Script; never edit
 - `src/providers/` `provider.js` (result shape), `mock.js`; real adapters come later
-- `test/` `load.js` runs source files in one shared scope with `node:vm`
+- `test/` `load.js` runs source files in one shared scope with `node:vm`;
+  `fake-google.js` stands in for Google's services
 - `docs/DECISIONS.md` choices, reasons, provider facts
 
 ## Hard limits

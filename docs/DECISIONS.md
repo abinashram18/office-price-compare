@@ -19,6 +19,17 @@
 - For the daily run (not built yet): only errors count towards the "more than
   half failed" rule, not out-of-stock or not-sold-here.
 
+## The Sheet
+- Setup creates the spreadsheet and keeps its ID in Script Properties, so nobody
+  copies IDs by hand.
+- One generated file (`dist/Code.gs`) is pasted into the editor, so `clasp` is not
+  needed yet. It only joins the source files.
+- A hidden "Checked for" column records the item and link that were approved. If
+  either changes, the price is not used until approved again.
+- The pack size is checked again on every run.
+- People can edit only the columns meant for them. Script columns are protected.
+- Product links cannot be resolved until the price provider is connected.
+
 ## Provider facts (from public docs, 23 Dec 2026; not tested with a key)
 - Apify: $1.99 per 1,000 items found, $0.99 per 1,000 search results. Free plan
   $5 a month; services pause when it is used up.

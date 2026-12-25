@@ -2,7 +2,8 @@
   "name": "office-price-compare",
   "private": true,
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "paste": "node tools/build-paste.js"
   },
   "engines": {
     "node": ">=22"

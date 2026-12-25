@@ -7,3 +7,12 @@ function toPaise(value) {
   var number = Number(value);
   return isFinite(number) ? Math.round(number * 100) : null;
 }
+
+/** 214000 paise -> 'Rs 2,140'; thousands are grouped the Indian way. */
+function formatRupees(paise) {
+  var rupees = String(Math.floor(paise / 100));
+  var rest = paise % 100;
+  var head = rupees.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+  var grouped = (head ? head + ',' : '') + rupees.slice(-3);
+  return 'Rs ' + grouped + (rest ? '.' + (rest < 10 ? '0' : '') + rest : '');
+}
