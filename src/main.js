@@ -37,12 +37,16 @@ function onSheetEdit(e) {
   }
 }
 
-/** One full price check. The real price provider is not connected yet. */
+function runId_(now) {
+  return Utilities.formatDate(now, 'Asia/Kolkata', 'yyyyMMdd-HHmmss');
+}
+
+/** One full price check: look up, compare and write the Sheet. */
 function runWithProvider_(provider, now) {
   var ss = openSpreadsheet_();
   var stores = storeNames();
   var rules = readFeeRules(ss);
-  var runId = Utilities.formatDate(now, 'Asia/Kolkata', 'yyyyMMdd-HHmmss');
+  var runId = runId_(now);
   var run = runComparison({
     items: readItems(ss), links: readLinks(ss), stores: stores, rules: rules,
     history: readHistory(ss, now), provider: provider,
@@ -58,12 +62,14 @@ function runWithProvider_(provider, now) {
 
   var warnings = {};
   stores.forEach(function (store) { warnings[store] = feeRuleWarnings(rules[store] || {}, now); });
+  run.feeWarnings = warnings;
   writeToday(ss, todayTable(run, stores, Utilities.formatDate(now, 'Asia/Kolkata', 'd MMM, HH:mm'), warnings));
 
   var errors = run.rows.filter(function (row) { return row.result && row.result.status === 'error'; })
     .map(function (row) { return row.store + ' ' + row.item.id + ': ' + (row.result.error || 'error'); });
   var status = run.failedTooMany ? 'too many failures' : (run.errors ? 'partial' : 'ok');
+  var cost = provider.rupeesPerLookup ? Math.round(run.lookups * provider.rupeesPerLookup * 100) / 100 : '';
   appendRows_(ss.getSheetByName('Run Log'),
-    [[runId, now, new Date(), status, run.lookups, '', errors.join('; ')]]);
+    [[runId, now, new Date(), status, run.lookups, cost, errors.join('; ')]]);
   return run;
 }

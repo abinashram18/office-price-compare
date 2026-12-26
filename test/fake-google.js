@@ -82,6 +82,19 @@ class Spreadsheet {
   deleteSheet(sheet) { this.sheets.splice(this.sheets.indexOf(sheet), 1); }
 }
 
+function formatDate(date, timeZone, pattern) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date).map((p) => [p.type, p.value]));
+  const word = (options) => new Intl.DateTimeFormat('en-US', { timeZone, ...options }).format(date);
+  const values = {
+    yyyy: parts.year, MMM: word({ month: 'short' }), MM: parts.month, dd: parts.day,
+    d: String(Number(parts.day)), HH: parts.hour, mm: parts.minute, ss: parts.second, EEE: word({ weekday: 'short' }),
+  };
+  return pattern.replace(/yyyy|MMM|MM|dd|d|HH|mm|ss|EEE/g, (key) => values[key]);
+}
+
 function fakeGoogle() {
   const files = new Map();
   const properties = new Map();
@@ -105,23 +118,50 @@ function fakeGoogle() {
     getScriptProperties: () => ({
       getProperty: (k) => (properties.has(k) ? properties.get(k) : null),
       setProperty: (k, v) => { properties.set(k, String(v)); },
+      deleteProperty: (k) => { properties.delete(k); },
     }),
   };
+  const http = { requests: [], reply: () => ({ code: 500, body: {} }) };
+  const UrlFetchApp = {
+    fetch(url, options = {}) {
+      const request = {
+        url, method: (options.method || 'get').toLowerCase(), headers: options.headers || {},
+        body: options.payload ? JSON.parse(options.payload) : null, muted: options.muteHttpExceptions === true,
+      };
+      http.requests.push(request);
+      const { code = 200, body = {} } = http.reply(request);
+      return { getResponseCode: () => code, getContentText: () => JSON.stringify(body) };
+    },
+  };
+  const mail = [];
+  const MailApp = { sendEmail: (message) => { mail.push(message); } };
+  const lock = { free: true };
+  const LockService = { getScriptLock: () => ({ tryLock: () => lock.free, releaseLock() {} }) };
+  const logs = [];
   const ScriptApp = {
     getProjectTriggers: () => triggers.slice(),
     deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1),
     newTrigger(handler) {
+      const spec = {};
       const chain = {
         forSpreadsheet() { return chain; },
         onEdit() { return chain; },
-        create() { triggers.push({ getHandlerFunction: () => handler }); },
+        timeBased() { return chain; },
+        everyDays(n) { spec.everyDays = n; return chain; },
+        atHour(h) { spec.hour = h; return chain; },
+        nearMinute(m) { spec.minute = m; return chain; },
+        inTimezone(zone) { spec.zone = zone; return chain; },
+        create() { triggers.push({ getHandlerFunction: () => handler, spec }); },
       };
       return chain;
     },
   };
-  const Logger = { log() {} };
-  const Utilities = { formatDate: (date) => date.toISOString().slice(0, 16).replace('T', ' ') };
-  return { SpreadsheetApp, PropertiesService, ScriptApp, Logger, Utilities, files, triggers };
+  const Logger = { log: (line) => { logs.push(String(line)); } };
+  const Utilities = { formatDate, sleep() {} };
+  return {
+    SpreadsheetApp, PropertiesService, ScriptApp, Logger, Utilities, UrlFetchApp, MailApp, LockService,
+    files, triggers, properties, http, mail, lock, logs,
+  };
 }
 
 module.exports = { fakeGoogle };

@@ -9,6 +9,23 @@
 - Amul Taaza: the 1 L carton for now.
 - Run at about 08:30 IST on weekdays, holidays included.
 
+## Agreed 26 Dec 2026
+- Messages go by email and Telegram.
+- One free Apify account. No switching between accounts (Apify terms, 4.3).
+- Reading store pages with a browser on the office computer was considered and
+  dropped as too much work to run.
+
+## The daily run
+- Apify is called with start, wait and collect, not the one-step call, so a slow
+  run can be collected later instead of being paid for twice.
+- Only a "too busy" reply to the start call is retried, since any other failure
+  may already have started a paid run.
+- The monthly budget and the cost column are estimates at Rs 90 to the dollar.
+  Apify's own limit is the real one.
+- A product found by search is filled in only if exactly one result has the right
+  brand, pack and every word of the item name. A person still approves it.
+- A failed day sends "No prices today" and clears the Today tab.
+
 ## Rules in the code
 - A blank fee value makes a total "fees unknown" only when the total needs it.
   A blank minimum order means there is none.
@@ -16,7 +33,7 @@
 - The comparison tries single items, pairs and threshold-filling groups, from
   several starting points. It is not exhaustive. On 1,500 random lists near fee
   thresholds it was never more than Rs 20 above the true cheapest.
-- For the daily run (not built yet): only errors count towards the "more than
+- In the daily run only errors count towards the "more than
   half failed" rule, not out-of-stock or not-sold-here.
 
 ## The Sheet
@@ -28,7 +45,6 @@
   either changes, the price is not used until approved again.
 - The pack size is checked again on every run.
 - People can edit only the columns meant for them. Script columns are protected.
-- Product links cannot be resolved until the price provider is connected.
 
 ## Provider facts (from public docs, 23 Dec 2026; not tested with a key)
 - Apify: $1.99 per 1,000 items found, $0.99 per 1,000 search results. Free plan

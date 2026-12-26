@@ -40,12 +40,16 @@ function onSheetEdit(e) {
   }
 }
 
-/** One full price check. The real price provider is not connected yet. */
+function runId_(now) {
+  return Utilities.formatDate(now, 'Asia/Kolkata', 'yyyyMMdd-HHmmss');
+}
+
+/** One full price check: look up, compare and write the Sheet. */
 function runWithProvider_(provider, now) {
   var ss = openSpreadsheet_();
   var stores = storeNames();
   var rules = readFeeRules(ss);
-  var runId = Utilities.formatDate(now, 'Asia/Kolkata', 'yyyyMMdd-HHmmss');
+  var runId = runId_(now);
   var run = runComparison({
     items: readItems(ss), links: readLinks(ss), stores: stores, rules: rules,
     history: readHistory(ss, now), provider: provider,
@@ -61,14 +65,286 @@ function runWithProvider_(provider, now) {
 
   var warnings = {};
   stores.forEach(function (store) { warnings[store] = feeRuleWarnings(rules[store] || {}, now); });
+  run.feeWarnings = warnings;
   writeToday(ss, todayTable(run, stores, Utilities.formatDate(now, 'Asia/Kolkata', 'd MMM, HH:mm'), warnings));
 
   var errors = run.rows.filter(function (row) { return row.result && row.result.status === 'error'; })
     .map(function (row) { return row.store + ' ' + row.item.id + ': ' + (row.result.error || 'error'); });
   var status = run.failedTooMany ? 'too many failures' : (run.errors ? 'partial' : 'ok');
+  var cost = provider.rupeesPerLookup ? Math.round(run.lookups * provider.rupeesPerLookup * 100) / 100 : '';
   appendRows_(ss.getSheetByName('Run Log'),
-    [[runId, now, new Date(), status, run.lookups, '', errors.join('; ')]]);
+    [[runId, now, new Date(), status, run.lookups, cost, errors.join('; ')]]);
   return run;
+}
+
+// ===== src/daily.js =====
+/** The daily run, and the other functions a person runs by hand. */
+
+/** Rupees per dollar, only for the estimated cost column and the monthly budget. */
+var RUPEES_PER_USD = 90;
+
+/** The trigger calls this. */
+function runDaily() {
+  dailyRun_(new Date(), { manual: false });
+}
+
+/** Run by hand: also works at the weekend, and sends again if already sent. */
+function runNow() {
+  dailyRun_(new Date(), { manual: true });
+}
+
+function withLock_(work) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) {
+    Logger.log('Another run is in progress.');
+    return;
+  }
+  try {
+    work();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function dailyRun_(now, options) {
+  withLock_(function () {
+    var weekday = Utilities.formatDate(now, 'Asia/Kolkata', 'EEE');
+    if (!options.manual && (weekday === 'Sat' || weekday === 'Sun')) return;
+
+    var properties = PropertiesService.getScriptProperties();
+    var day = Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy-MM-dd');
+    var ss = openSpreadsheet_();
+    var settings = readSettings(ss);
+    var channels = [];
+    if (settings.emailTo.length) channels.push('email');
+    if (properties.getProperty('TELEGRAM_BOT_TOKEN') && properties.getProperty('TELEGRAM_CHAT_ID')) {
+      channels.push('telegram');
+    }
+    if (!options.manual && !settings.dryRun && channels.length) {
+      channels = channels.filter(function (channel) { return properties.getProperty('SENT_' + channel) !== day; });
+      if (!channels.length) {
+        Logger.log('Already sent today.');
+        return;
+      }
+    }
+    deliver_(dailyMessage_(ss, settings, now), settings, channels, day, ss, now);
+  });
+}
+
+function dailyMessage_(ss, settings, now) {
+  var info = {
+    dateText: Utilities.formatDate(now, 'Asia/Kolkata', 'd MMM'),
+    timeText: Utilities.formatDate(now, 'Asia/Kolkata', 'HH:mm'),
+    pincode: settings.pincode, sheetUrl: ss.getUrl(), warnings: [], urls: {}, feeWarnings: {}
+  };
+  var credit = null;
+  try {
+    credit = readCredit_();
+    var run = runWithProvider_(guardedProvider_(ss, settings, now, credit), now);
+    info.feeWarnings = run.feeWarnings;
+    readLinks(ss).forEach(function (link) { info.urls[link.itemId + '|' + link.store] = link.link; });
+    var left = credit ? credit.leftUsd - run.lookups * APIFY_ITEM_USD : null;
+    if (left !== null && left < 0.75) {
+      info.warnings.push('Free Apify credit is low: about $' + Math.max(0, left).toFixed(2) + ' left' +
+        resetText_(credit));
+    }
+    return buildMessage(run, storeNames(), info);
+  } catch (error) {
+    var reason = error.kind === 'credit'
+      ? 'The free Apify credit is used up' + (credit ? resetText_(credit) : '') + '.'
+      : error.message;
+    writeToday(ss, { rows: [['No prices today. ' + reason]], highlights: [] });
+    appendRows_(ss.getSheetByName('Run Log'), [[runId_(now), now, new Date(), 'failed', 0, '', error.message]]);
+    return buildProblem(reason, info);
+  }
+}
+
+function resetText_(credit) {
+  if (!credit.endsAt) return '';
+  return '; it resets after ' + Utilities.formatDate(new Date(credit.endsAt), 'UTC', 'd MMM');
+}
+
+/** A missing or refused key stops the run; any other trouble here does not. */
+function readCredit_() {
+  try {
+    return apifyCredit();
+  } catch (error) {
+    if (error.kind === 'setup' || error.kind === 'key') throw error;
+    return null;
+  }
+}
+
+function monthSpentRupees_(ss, now) {
+  var month = Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy-MM');
+  return readRows_(ss, 'runLog', 1).reduce(function (sum, r) {
+    var start = r.cells[1];
+    if (!start || !start.getTime || Utilities.formatDate(start, 'Asia/Kolkata', 'yyyy-MM') !== month) return sum;
+    return sum + (Number(r.cells[5]) || 0);
+  }, 0);
+}
+
+/** The Apify provider, with the limits checked before anything is spent. */
+function guardedProvider_(ss, settings, now, credit) {
+  var apify = createApifyProvider(apifyRun, settings);
+  var rupees = APIFY_ITEM_USD * RUPEES_PER_USD;
+  return {
+    name: apify.name,
+    rupeesPerLookup: rupees,
+    fetchItems: function (requests) {
+      var count = requests.length;
+      if (count > settings.maxLookups) {
+        throw priceError_('limit', 'This run needs ' + count + ' price lookups, more than the limit of ' +
+          settings.maxLookups + ' in Settings.');
+      }
+      if (monthSpentRupees_(ss, now) + count * rupees > settings.monthlyBudget) {
+        throw priceError_('limit', 'This run would pass the monthly budget in Settings.');
+      }
+      if (credit && credit.leftUsd < count * APIFY_ITEM_USD) throw priceError_('credit', 'Not enough credit.');
+      return apify.fetchItems(requests);
+    }
+  };
+}
+
+function deliver_(message, settings, channels, day, ss, now) {
+  if (settings.dryRun) {
+    Logger.log('Dry run, nothing sent. The short message would be:\n' + message.short);
+    return;
+  }
+  if (!channels.length) throw new Error('Nothing to send to: add an email address or connect Telegram.');
+  var properties = PropertiesService.getScriptProperties();
+  var failures = [];
+  channels.forEach(function (channel) {
+    try {
+      if (channel === 'email') sendEmail_(settings.emailTo, message);
+      else sendTelegram_(message.short);
+      properties.setProperty('SENT_' + channel, day);
+    } catch (error) {
+      failures.push(error.message);
+    }
+  });
+  if (failures.length) {
+    appendRows_(ss.getSheetByName('Run Log'),
+      [[runId_(now), now, new Date(), 'send failed', 0, '', failures.join('; ')]]);
+    // Throwing makes Google tell the script's owner that the run failed.
+    throw new Error('Could not send. ' + failures.join(' '));
+  }
+}
+
+/** Fills the Store Links tab. Approve each row after checking it. */
+function findProducts() {
+  withLock_(function () {
+    var ss = openSpreadsheet_();
+    var sheet = ss.getSheetByName('Store Links');
+    var started = Date.now();
+    var links = readRows_(ss, 'links', 1).map(function (r) {
+      return Object.assign(linkFromCells_(r.cells), { row: r.row });
+    });
+    var updates = findLinks({
+      items: readItems(ss), links: links, location: readSettings(ss), runActor: apifyRun,
+      checkedOn: Utilities.formatDate(new Date(), 'Asia/Kolkata', 'd MMM yyyy'),
+      // Apps Script stops a script after 6 minutes.
+      outOfTime: function () { return Date.now() - started > 2 * 60000; },
+      save: function (link) { writeRows_(sheet, link.row, [linkToCells_(link)]); }
+    });
+    var ready = updates.filter(function (link) { return link.matchStatus === 'match'; }).length;
+    Logger.log('Looked up ' + updates.length + ' rows, ' + ready + ' ready to approve. ' +
+      'Run findProducts again if rows are still empty.');
+  });
+}
+
+function removeTriggers_(handler) {
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === handler) ScriptApp.deleteTrigger(trigger);
+  });
+}
+
+/** Weekday messages at about 08:30 India time. Weekends are skipped by runDaily. */
+function turnOnDailyRun() {
+  removeTriggers_('runDaily');
+  ScriptApp.newTrigger('runDaily').timeBased().everyDays(1).atHour(8).nearMinute(30)
+    .inTimezone('Asia/Kolkata').create();
+  if (readSettings(openSpreadsheet_()).dryRun) {
+    Logger.log('Dry run is Yes, so nothing will be sent until you change it to No in Settings.');
+  }
+}
+
+function turnOffDailyRun() {
+  removeTriggers_('runDaily');
+}
+
+/** Sends a short test by every channel that is set up. No price check, no cost. */
+function sendTestMessage() {
+  var settings = readSettings(openSpreadsheet_());
+  var text = 'Test message from the office price check. No action needed.';
+  if (settings.emailTo.length) {
+    sendEmail_(settings.emailTo, { subject: 'Test: office price check', text: text, html: '<p>' + text + '</p>' });
+    Logger.log('Test email sent.');
+  }
+  if (PropertiesService.getScriptProperties().getProperty('TELEGRAM_CHAT_ID')) {
+    sendTelegram_(text);
+    Logger.log('Test Telegram message sent.');
+  }
+}
+
+// ===== src/send.js =====
+/**
+ * Sending by email and Telegram. The bot token is part of Telegram's address,
+ * so addresses and error texts from these calls are never logged or shown.
+ */
+
+function sendEmail_(addresses, message) {
+  try {
+    MailApp.sendEmail({
+      to: addresses.join(','), subject: message.subject, body: message.text,
+      htmlBody: message.html, name: 'Office price check'
+    });
+  } catch (ignored) {
+    throw new Error('Email could not be sent. Check the address in Settings.');
+  }
+}
+
+function telegramRequest_(method, payload) {
+  var token = PropertiesService.getScriptProperties().getProperty('TELEGRAM_BOT_TOKEN');
+  if (!token) throw new Error('Add TELEGRAM_BOT_TOKEN in Project Settings, Script Properties.');
+  var body;
+  try {
+    var response = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/' + method, {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify(payload),
+      muteHttpExceptions: true
+    });
+    body = JSON.parse(response.getContentText());
+  } catch (ignored) {
+    throw new Error('Could not reach Telegram.');
+  }
+  if (!body.ok) throw new Error('Telegram refused: ' + (body.description || 'no reason given'));
+  return body.result;
+}
+
+function sendTelegram_(text) {
+  var chat = PropertiesService.getScriptProperties().getProperty('TELEGRAM_CHAT_ID');
+  telegramRequest_('sendMessage', { chat_id: chat, text: text });
+}
+
+/** Run once after pressing Start in the bot, or sending /start in a group with it. */
+function connectTelegram() {
+  var chats = {};
+  telegramRequest_('getUpdates', {}).forEach(function (update) {
+    var chat = update.message && update.message.chat;
+    if (chat) chats[chat.id] = chat;
+  });
+  var all = Object.keys(chats).map(function (id) { return chats[id]; });
+  var groups = all.filter(function (chat) { return chat.type === 'group' || chat.type === 'supergroup'; });
+  var found = groups.length ? groups : all;
+  var nameOf = function (chat) { return chat.title || chat.first_name || 'unnamed'; };
+  if (!found.length) {
+    throw new Error('No message yet. Open your bot in Telegram, press Start, then run this again.');
+  }
+  if (found.length > 1) {
+    throw new Error('More than one chat wrote to the bot (' + found.map(nameOf).join(', ') +
+      '). Make a Telegram group with the people you want, add the bot, send /start there, and run this again.');
+  }
+  PropertiesService.getScriptProperties().setProperty('TELEGRAM_CHAT_ID', String(found[0].id));
+  Logger.log('Telegram connected to: ' + nameOf(found[0]));
 }
 
 // ===== src/config.js =====
@@ -381,6 +657,100 @@ function setupSheet(ss) {
   }));
 }
 
+// ===== src/apify-client.js =====
+/**
+ * Calls to Apify's documented API. The key is read from Script Properties, sent
+ * only in a header, and never logged.
+ */
+
+/** An error that says what kind of problem it is, for the message to the user. */
+function priceError_(kind, message) {
+  var error = new Error(message);
+  error.kind = kind;
+  return error;
+}
+
+function apifyFailure_(code, body) {
+  var type = String((body && body.error && body.error.type) || '');
+  if (code === 401) return priceError_('key', 'Apify did not accept the key.');
+  if (code === 402 || /usage|credit|payment/i.test(type)) {
+    return priceError_('credit', 'The free Apify credit is used up, or a plan limit was reached.');
+  }
+  var kind = code === 429 || code >= 500 ? 'busy' : 'other';
+  return priceError_(kind, 'Apify answered with error ' + code + (type ? ' (' + type + ')' : '') + '.');
+}
+
+/** @param {Array<number>} retryCodes Replies that are safe to ask again. */
+function apifyRequest_(path, options, retryCodes) {
+  var token = PropertiesService.getScriptProperties().getProperty('APIFY_TOKEN');
+  if (!token) throw priceError_('setup', 'Add APIFY_TOKEN in Project Settings, Script Properties.');
+  var send = Object.assign({ muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + token } }, options);
+  for (var attempt = 0; ; attempt++) {
+    var code;
+    var body = null;
+    try {
+      var response = UrlFetchApp.fetch('https://api.apify.com/v2' + path, send);
+      code = response.getResponseCode();
+      try { body = JSON.parse(response.getContentText()); } catch (ignored) { body = null; }
+    } catch (ignored) {
+      // The original text can contain the request, so it is dropped.
+      throw priceError_('busy', 'Could not reach Apify.');
+    }
+    if (retryCodes.indexOf(code) !== -1 && attempt < 2) {
+      Utilities.sleep(2000 * (attempt + 1));
+      continue;
+    }
+    if (code >= 300 || body === null) throw apifyFailure_(code, body);
+    return body;
+  }
+}
+
+function apifyFinished_(status) {
+  return ['SUCCEEDED', 'FAILED', 'TIMED-OUT', 'ABORTED'].indexOf(status) !== -1;
+}
+
+/**
+ * Runs the actor and returns its rows. A run that was started but not collected
+ * in the last 30 minutes is picked up again instead of being paid for twice.
+ */
+function apifyRun(input, maxUsd) {
+  var properties = PropertiesService.getScriptProperties();
+  var key = JSON.stringify(input);
+  var started = Date.now();
+  var pending = JSON.parse(properties.getProperty('APIFY_PENDING') || 'null');
+  var run;
+  if (pending && pending.key === key && started - pending.at < 30 * 60000) {
+    run = { id: pending.id };
+  } else {
+    run = apifyRequest_('/acts/quickcommerceapi~quickcommerce-prices/runs?waitForFinish=30&maxTotalChargeUsd=' + maxUsd,
+      { method: 'post', contentType: 'application/json', payload: key }, [429]).data;
+    properties.setProperty('APIFY_PENDING', JSON.stringify({ key: key, id: run.id, at: started }));
+  }
+  var waitAgain = [429, 502, 503, 504];
+  for (var polls = 0; !apifyFinished_(run.status); polls++) {
+    // Apps Script stops a script after 6 minutes.
+    if (polls >= 8 || Date.now() - started > 4 * 60000) {
+      throw priceError_('slow', 'Apify had not finished in time. Run runNow again within 30 minutes.');
+    }
+    run = apifyRequest_('/actor-runs/' + run.id + '?waitForFinish=30', {}, waitAgain).data;
+  }
+  var rows = apifyRequest_('/datasets/' + run.defaultDatasetId + '/items?clean=true&format=json', {}, waitAgain);
+  properties.deleteProperty('APIFY_PENDING');
+  if (!rows.length && run.status !== 'SUCCEEDED') {
+    throw priceError_('other', 'The Apify run ended as ' + run.status + '.');
+  }
+  return rows;
+}
+
+/** @return {?{leftUsd: number, endsAt: string}} Null if it cannot be read. */
+function apifyCredit() {
+  var data = apifyRequest_('/users/me/limits', {}, [429, 502, 503, 504]).data;
+  var max = data && data.limits && data.limits.maxMonthlyUsageUsd;
+  var used = data && data.current && data.current.monthlyUsageUsd;
+  if (typeof max !== 'number' || typeof used !== 'number') return null;
+  return { leftUsd: max - used, endsAt: (data.monthlyUsageCycle || {}).endAt || '' };
+}
+
 // ===== src/providers/provider.js =====
 /**
  * Every price provider returns this shape, one per request, in request order.
@@ -404,6 +774,403 @@ function providerResult(fields) {
     result[key] = fields[key] === undefined ? null : fields[key];
   });
   return result;
+}
+
+// ===== src/providers/apify.js =====
+/**
+ * Prices from the Apify actor "quickcommerceapi/quickcommerce-prices".
+ * Field names come from the actor's published input and example output.
+ */
+
+var APIFY_ITEM_USD = 0.00199;
+var APIFY_SEARCH_ROW_USD = 0.00099;
+
+/** The actor's name for each store. */
+function apifyPlatform(store) {
+  var names = {
+    'Blinkit': 'BlinkIt', 'Zepto': 'Zepto', 'Swiggy Instamart': 'Swiggy',
+    'BigBasket': 'BigBasket', 'Flipkart Minutes': 'Minutes'
+  };
+  return names[store] || store;
+}
+
+/** A spending cap for one run: the expected cost and a little over. */
+function apifyCap(usd) {
+  return Math.ceil((usd + 0.01) * 1000) / 1000;
+}
+
+/** @return {Object} The location part of the actor input. Throws if unfinished. */
+function apifyLocation(location, stores) {
+  var latitude = location.latitude;
+  var longitude = location.longitude;
+  if (typeof latitude !== 'number' || typeof longitude !== 'number') {
+    throw new Error('Fill in the office latitude and longitude in the Settings tab.');
+  }
+  var input = { latitude: latitude, longitude: longitude };
+  if (/^\d{6}$/.test(location.pincode || '')) input.pincode = location.pincode;
+  else if (stores.indexOf('Flipkart Minutes') !== -1) {
+    throw new Error('Fill in the 6-digit office pincode in the Settings tab.');
+  }
+  return input;
+}
+
+function apifyRowKey_(platform, productId) {
+  return String(platform).toLowerCase() + ':' + String(productId);
+}
+
+function apifyRowResult_(request, row) {
+  var base = { itemId: request.itemId, store: request.store };
+  if (!row) return providerResult(Object.assign(base, { status: 'error', error: 'no answer for this item' }));
+  Object.assign(base, {
+    productName: row.name, packText: row.quantity, url: row.url, fetchedAt: row.scrapedAt,
+    inventory: typeof row.inventory === 'number' ? row.inventory : null
+  });
+  if (row.status === 'ok') {
+    if (row.available === false) return providerResult(Object.assign(base, { status: 'out_of_stock' }));
+    return providerResult(Object.assign(base, { status: 'ok', price: row.price, mrp: row.mrp }));
+  }
+  if (row.status === 'not_found' || row.status === 'no_results' || row.status === 'not_available') {
+    return providerResult(Object.assign(base, { status: 'not_found' }));
+  }
+  return providerResult(Object.assign(base, { status: 'error', error: row.error || String(row.status) }));
+}
+
+/**
+ * @param {function(Object, number): Array<Object>} runActor Runs the actor with an
+ *   input and a spending cap in dollars, and returns its rows.
+ */
+function createApifyProvider(runActor, location) {
+  return {
+    name: 'apify',
+    fetchItems: function (requests) {
+      var input = Object.assign({
+        mode: 'items',
+        itemIds: requests.map(function (r) { return apifyPlatform(r.store) + ':' + r.productId; })
+      }, apifyLocation(location, requests.map(function (r) { return r.store; })));
+      var found = {};
+      runActor(input, apifyCap(requests.length * APIFY_ITEM_USD)).forEach(function (row) {
+        found[apifyRowKey_(row.platform, row.productId)] = row;
+      });
+      return requests.map(function (request) {
+        return apifyRowResult_(request, found[apifyRowKey_(apifyPlatform(request.store), request.productId)]);
+      });
+    }
+  };
+}
+
+// ===== src/logic/find.js =====
+/**
+ * Finds each item's product in each store. It only fills in rows; a person
+ * approves them before any price is used.
+ */
+
+function nameWords_(text) {
+  return brandWords_(text).split(' ').filter(function (word) {
+    return word && ['and', 'the', 'with'].indexOf(word) === -1;
+  });
+}
+
+/**
+ * @return {{row: ?Object, note: string}} The one search result that has the
+ *   exact brand, pack and every word of the item's name, or why there is none.
+ */
+function pickFound(item, rows) {
+  var wanted = nameWords_(item.name);
+  var good = {};
+  rows.forEach(function (row) {
+    if (row.status !== 'ok' || !row.productId) return;
+    if (matchProduct(item, { name: row.name, brand: row.brand, packText: row.quantity }) !== 'match') return;
+    var have = nameWords_(row.name);
+    if (wanted.every(function (word) { return have.indexOf(word) !== -1; })) good[row.productId] = row;
+  });
+  var ids = Object.keys(good);
+  if (ids.length === 1) return { row: good[ids[0]], note: '' };
+  return {
+    row: null,
+    note: (ids.length ? 'More than one looks right' : 'Not found') + ': paste the product link'
+  };
+}
+
+function searchQuery_(item) {
+  var pack = item.packValue + ' ' + item.packUnit;
+  if (Number(item.packs) > 1) pack += ' x ' + item.packs;
+  return item.name + ' ' + pack;
+}
+
+function filledLink_(job, row, address, matchStatus, checkedOn) {
+  var link = Object.assign({}, job.link, {
+    link: address, productId: String(row.productId), nameFound: row.name, packFound: row.quantity,
+    matchStatus: matchStatus, approved: false, lastChecked: checkedOn
+  });
+  link.checkedFor = linkStamp(job.item, link);
+  return link;
+}
+
+function emptyResult_(job, note, checkedOn) {
+  return Object.assign(clearedLink(job.link), { nameFound: note, lastChecked: checkedOn });
+}
+
+function unique_(values) {
+  return values.filter(function (value, i) { return values.indexOf(value) === i; });
+}
+
+/**
+ * @param {{items: Array, links: Array, location: Object, checkedOn: string,
+ *   runActor: function(Object, number): Array, outOfTime: function(): boolean,
+ *   save: (function(Object)|undefined)}} input
+ * @return {Array} The link rows that changed.
+ */
+function findLinks(input) {
+  var items = {};
+  input.items.forEach(function (item) { if (item.itemId && item.active === true) items[item.itemId] = item; });
+  var search = [];
+  var pasted = {};
+  input.links.forEach(function (link) {
+    var item = items[link.itemId];
+    if (!item || (link.link && link.checkedFor === linkStamp(item, link))) return;
+    var job = { item: item, link: link };
+    if (!link.link) search.push(job);
+    else (pasted[link.store] = pasted[link.store] || []).push(job);
+  });
+
+  var updates = [];
+  var keep = function (link) {
+    updates.push(link);
+    if (input.save) input.save(link);
+  };
+  var perStore = 10;
+  if (search.length && !input.outOfTime()) {
+    var queries = unique_(search.map(function (job) { return searchQuery_(job.item); }));
+    var stores = unique_(search.map(function (job) { return job.link.store; }));
+    var rows = input.runActor(Object.assign({
+      mode: 'search', queries: queries, platforms: stores.map(apifyPlatform), maxResultsPerPlatform: perStore
+    }, apifyLocation(input.location, stores)),
+    apifyCap(queries.length * stores.length * perStore * APIFY_SEARCH_ROW_USD));
+    search.forEach(function (job) {
+      var query = searchQuery_(job.item);
+      var platform = apifyPlatform(job.link.store).toLowerCase();
+      var picked = pickFound(job.item, rows.filter(function (row) {
+        return row.query === query && String(row.platform).toLowerCase() === platform;
+      }));
+      if (!picked.row) keep(emptyResult_(job, picked.note, input.checkedOn));
+      else {
+        var address = picked.row.url || apifyPlatform(job.link.store) + ':' + picked.row.productId;
+        keep(filledLink_(job, picked.row, address, 'match', input.checkedOn));
+      }
+    });
+  }
+
+  // One pasted link per store in each run, so each answer belongs to one row.
+  for (var turn = 0; !input.outOfTime(); turn++) {
+    var batch = Object.keys(pasted).map(function (store) { return pasted[store][turn]; }).filter(Boolean);
+    if (!batch.length) break;
+    var answers = input.runActor(Object.assign({
+      mode: 'items', itemIds: batch.map(function (job) { return job.link.link; })
+    }, apifyLocation(input.location, batch.map(function (job) { return job.link.store; }))),
+    apifyCap(batch.length * APIFY_ITEM_USD));
+    batch.forEach(function (job) {
+      var platform = apifyPlatform(job.link.store).toLowerCase();
+      var row = answers.filter(function (a) {
+        return a.status === 'ok' && String(a.platform).toLowerCase() === platform;
+      })[0];
+      if (!row) {
+        keep(Object.assign({}, job.link, {
+          nameFound: 'Link not found in this store', lastChecked: input.checkedOn
+        }));
+        return;
+      }
+      var match = matchProduct(job.item, { name: row.name, brand: row.brand, packText: row.quantity });
+      keep(filledLink_(job, row, job.link.link, match, input.checkedOn));
+    });
+  }
+  return updates;
+}
+
+// ===== src/logic/message.js =====
+/** The email and the short Telegram message. Pure text building. */
+
+var TELEGRAM_LIMIT = 4096;
+
+function escapeHtml_(text) {
+  return String(text == null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function webLink_(url) {
+  return /^https?:\/\//i.test(String(url || '')) ? String(url) : '';
+}
+
+function subjectLine_(comparison) {
+  var rec = comparison.recommendation;
+  if (rec.type === 'none') return 'no recommendation';
+  var where = rec.type === 'split' ? 'split between ' + rec.plan.stores.join(' and ') : rec.plan.stores[0];
+  return where + ', about ' + formatRupees(rec.plan.totalPaise);
+}
+
+function storeLine_(single, names) {
+  if (!single.feesKnown) return single.store + ': total unknown (fees not filled in)';
+  var line = single.store + ': ' + formatRupees(single.totalPaise) + ' with fees';
+  if (single.missing.length) {
+    line += ', without ' + single.missing.map(function (id) { return names[id]; }).join(', ');
+  }
+  if (!single.canOrder) line += ' (below minimum order)';
+  if (single.subtotalPaise === 0) line = single.store + ': nothing available';
+  return line;
+}
+
+/** One block per item: the winner, then every other store's price or reason. */
+function itemBlocks_(run, stores) {
+  return run.items.map(function (item, i) {
+    var winners = run.cheapest[i].stores;
+    var offers = run.offers[item.id];
+    var best = winners.length
+      ? winners.join(' or ') + ', ' + formatRupees(offers[winners[0]].pricePaise) + ' each'
+      : '';
+    var others = stores.filter(function (store) { return winners.indexOf(store) === -1; })
+      .map(function (store) {
+        var offer = offers[store];
+        return store + ' ' + (offer.usable ? formatRupees(offer.pricePaise) : offer.reason);
+      });
+    return { id: item.id, name: item.name, qty: item.qty, winners: winners, best: best, others: others.join(' · ') };
+  });
+}
+
+/** For a split order: which items to buy at which store. */
+function orderLines_(run) {
+  var rec = run.comparison.recommendation;
+  if (rec.type !== 'split') return [];
+  return rec.plan.stores.map(function (store) {
+    return store + ': ' + rec.plan.perStore[store].items.map(function (id) {
+      var item = run.items.filter(function (one) { return one.id === id; })[0];
+      return item.name + ' x' + item.qty;
+    }).join(', ');
+  });
+}
+
+function attention_(run, stores, info) {
+  var notes = info.warnings.slice();
+  if (run.skipped.length) {
+    notes.push('Skipped, no quantity: ' + run.skipped.map(function (id) { return run.names[id]; }).join(', '));
+  }
+  run.cheapest.forEach(function (entry, i) {
+    if (!entry.stores.length) notes.push('Not available anywhere: ' + run.items[i].name);
+  });
+  var unmapped = 0;
+  run.rows.forEach(function (row) {
+    if (row.offer.status === 'unmapped') unmapped++;
+    if (row.offer.status === 'invalid') {
+      notes.push(row.item.name + ' at ' + row.store + ': ' + row.offer.reason);
+    }
+    if (row.offer.checkPrice) {
+      notes.push('Check price: ' + row.item.name + ' at ' + row.store + ' is far from its usual price');
+    }
+  });
+  if (unmapped) notes.push('No approved product link for ' + unmapped + ' item and store pairs');
+  if (run.errors) notes.push(run.errors + ' price checks failed');
+  var unchecked = stores.filter(function (store) {
+    return info.feeWarnings[store] && info.feeWarnings[store].length;
+  });
+  if (unchecked.length) notes.push('Check the fees in the app: ' + unchecked.join(', '));
+  return notes;
+}
+
+function footer_(info) {
+  return 'Checked ' + info.dateText + ', ' + info.timeText + ' for pincode ' + info.pincode +
+    '. Totals are estimates: coupons, memberships, bank offers and surge fees are not included.';
+}
+
+function htmlList_(lines) {
+  return '<ul style="padding-left:18px">' + lines.map(function (line) {
+    return '<li style="margin:4px 0">' + line + '</li>';
+  }).join('') + '</ul>';
+}
+
+function htmlPage_(parts) {
+  return '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.4;max-width:600px">' +
+    parts.join('') + '</div>';
+}
+
+function shortMessage_(head, order, blocks, notes, info) {
+  var end = ['Sheet: ' + info.sheetUrl];
+  if (notes.length) {
+    var shown = notes.slice(0, 4).map(function (note) { return '• ' + note; });
+    if (notes.length > 4) shown.push('• ' + (notes.length - 4) + ' more in the email');
+    end = ['', 'Needs attention:'].concat(shown, end);
+  }
+  var lines = head.concat(order.length ? ['', 'Order like this:'].concat(order.map(function (line) {
+    return '• ' + line;
+  })) : [], ['', 'Cheapest for each item:'], blocks.map(function (block) {
+    return '• ' + block.name + ' x' + block.qty + ': ' + (block.best || 'not available');
+  }));
+  var text = lines.concat(end).join('\n');
+  if (text.length <= TELEGRAM_LIMIT) return text;
+  var cut = '\n…\nThe full list is in the email and the Sheet.\nSheet: ' + info.sheetUrl;
+  return lines.join('\n').slice(0, TELEGRAM_LIMIT - cut.length) + cut;
+}
+
+/**
+ * @param {Object} run Result of runComparison.
+ * @param {{dateText: string, timeText: string, pincode: string, sheetUrl: string,
+ *   warnings: Array<string>, urls: Object, feeWarnings: Object}} info
+ *   urls['itemId|store'] is the product page.
+ * @return {{subject: string, text: string, html: string, short: string}}
+ */
+function buildMessage(run, stores, info) {
+  var recommendation = recommendationText(run.comparison, run.names);
+  var storeLines = run.comparison.singles.map(function (single) { return storeLine_(single, run.names); });
+  var blocks = itemBlocks_(run, stores);
+  var notes = attention_(run, stores, info);
+  var order = orderLines_(run);
+
+  var text = [recommendation].concat(order.length ? ['', 'Order like this:'].concat(order) : [],
+    ['', 'Whole list, one store:'], storeLines, ['', 'Item by item:']);
+  blocks.forEach(function (block) {
+    text.push(block.name + ' x' + block.qty);
+    text.push('  ' + (block.best ? 'Cheapest: ' + block.best : 'Not available'));
+    if (block.others) text.push('  ' + block.others);
+  });
+  text.push('', 'Needs attention:');
+  text = text.concat(notes.length ? notes : ['Nothing.'], ['', footer_(info), 'Sheet: ' + info.sheetUrl]);
+
+  var itemsHtml = blocks.map(function (block) {
+    var best = block.winners.length ? 'Cheapest: ' + block.winners.map(function (store) {
+      var url = webLink_(info.urls[block.id + '|' + store]);
+      var name = escapeHtml_(store);
+      return url ? '<a href="' + escapeHtml_(url) + '">' + name + '</a>' : name;
+    }).join(' or ') + escapeHtml_(block.best.slice(block.winners.join(' or ').length)) : 'Not available';
+    return '<p style="margin:12px 0"><b>' + escapeHtml_(block.name) + '</b> x' + escapeHtml_(block.qty) +
+      '<br>★ ' + best + (block.others ? '<br><span style="color:#555">' + escapeHtml_(block.others) + '</span>' : '') +
+      '</p>';
+  }).join('');
+  var html = htmlPage_([
+    '<h2 style="font-size:19px">' + escapeHtml_(recommendation) + '</h2>',
+    order.length ? '<h3 style="font-size:16px">Order like this</h3>' + htmlList_(order.map(escapeHtml_)) : '',
+    '<h3 style="font-size:16px">Whole list, one store</h3>', htmlList_(storeLines.map(escapeHtml_)),
+    '<h3 style="font-size:16px">Item by item</h3>', itemsHtml,
+    '<h3 style="font-size:16px">Needs attention</h3>',
+    notes.length ? htmlList_(notes.map(escapeHtml_)) : '<p>Nothing.</p>',
+    '<p style="color:#555;font-size:13px">' + escapeHtml_(footer_(info)) + '<br><a href="' +
+      escapeHtml_(webLink_(info.sheetUrl)) + '">Open the Sheet</a></p>'
+  ]);
+
+  return {
+    subject: 'Office supplies ' + info.dateText + ': ' + subjectLine_(run.comparison),
+    text: text.join('\n'),
+    html: html,
+    short: shortMessage_(['Office supplies, ' + info.dateText + ', ' + info.timeText, recommendation],
+      order, blocks, notes, info)
+  };
+}
+
+/** A day without prices. It never shows old ones. */
+function buildProblem(reason, info) {
+  var lines = ['No prices today. ' + reason, 'Check prices in the store apps before ordering.'];
+  return {
+    subject: 'Office supplies ' + info.dateText + ': no prices today',
+    text: lines.concat(['', 'Sheet: ' + info.sheetUrl]).join('\n'),
+    html: htmlPage_(lines.map(function (line) { return '<p>' + escapeHtml_(line) + '</p>'; })),
+    short: ['Office supplies, ' + info.dateText].concat(lines).join('\n')
+  };
 }
 
 // ===== src/logic/money.js =====
