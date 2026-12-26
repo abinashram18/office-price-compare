@@ -12,7 +12,7 @@ Standalone Google Apps Script + Google Sheet. This repository is PUBLIC.
 - `src/sheets.js` all Sheet access; `src/config.js` settings
 - `src/apify-client.js` calls to Apify; `src/send.js` email and Telegram
 - `src/logic/` pure logic, no Google services: packs, money, validate, fees, compare,
-  mapping, find, safe, run, report, message
+  mapping, find, safe, run, report, message, email
 - `dist/Code.gs` generated single file for pasting into Apps Script; never edit
 - `src/providers/` `provider.js` (result shape), `apify.js`, `mock.js`
 - `test/` `load.js` runs source files in one shared scope with `node:vm`;
