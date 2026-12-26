@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const FILES = [
   'main.js', 'daily.js', 'send.js', 'config.js', 'sheets.js', 'apify-client.js',
-  'providers/provider.js', 'providers/apify.js', 'logic/find.js', 'logic/message.js', 'logic/money.js',
+  'providers/provider.js', 'providers/apify.js', 'logic/find.js', 'logic/message.js', 'logic/email.js', 'logic/money.js',
   'logic/packs.js', 'logic/validate.js', 'logic/fees.js', 'logic/compare.js',
   'logic/mapping.js', 'logic/safe.js', 'logic/run.js', 'logic/report.js',
 ];

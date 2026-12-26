@@ -3,9 +3,9 @@
 ## Every weekday
 A message arrives around 8:30 to 9:00.
 
-1. Read the first line. It says where to order.
-2. If it says **Order like this**, buy each line's items at that store.
-3. Look at **Needs attention** before you pay.
+1. Read the green box at the top: how many orders, and the total.
+2. Order what each store box below it lists. Tap an item to open its page.
+3. Read **Please check** at the bottom before you pay.
 4. Check the final total in the store's app. Offers and surge fees are not in our
    total.
 

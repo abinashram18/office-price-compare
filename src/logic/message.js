@@ -58,8 +58,28 @@ function orderLines_(run) {
   });
 }
 
+/** A cheaper price passed over because that store's total cannot be worked out. */
+function unusedCheaper_(run) {
+  var plan = run.comparison.recommendation.plan;
+  if (!plan) return [];
+  var unknown = run.comparison.singles.filter(function (single) { return !single.feesKnown; })
+    .map(function (single) { return single.store; });
+  return run.items.reduce(function (notes, item, i) {
+    var winners = run.cheapest[i].stores;
+    var bought = plan.assignment[item.id];
+    var passedOver = winners.length && bought && winners.indexOf(bought) === -1 &&
+      winners.every(function (store) { return unknown.indexOf(store) !== -1; });
+    if (passedOver) {
+      notes.push(winners[0] + ' has ' + item.name + ' at ' +
+        formatRupees(run.offers[item.id][winners[0]].pricePaise) +
+        ', but it is not used: its fees are not filled in.');
+    }
+    return notes;
+  }, []);
+}
+
 function attention_(run, stores, info) {
-  var notes = info.warnings.slice();
+  var notes = info.warnings.concat(unusedCheaper_(run));
   if (run.skipped.length) {
     notes.push('Skipped, no quantity: ' + run.skipped.map(function (id) { return run.names[id]; }).join(', '));
   }
@@ -88,12 +108,6 @@ function attention_(run, stores, info) {
 function footer_(info) {
   return 'Checked ' + info.dateText + ', ' + info.timeText + ' for pincode ' + info.pincode +
     '. Totals are estimates: coupons, memberships, bank offers and surge fees are not included.';
-}
-
-function htmlList_(lines) {
-  return '<ul style="padding-left:18px">' + lines.map(function (line) {
-    return '<li style="margin:4px 0">' + line + '</li>';
-  }).join('') + '</ul>';
 }
 
 function htmlPage_(parts) {
@@ -143,26 +157,7 @@ function buildMessage(run, stores, info) {
   text.push('', 'Needs attention:');
   text = text.concat(notes.length ? notes : ['Nothing.'], ['', footer_(info), 'Sheet: ' + info.sheetUrl]);
 
-  var itemsHtml = blocks.map(function (block) {
-    var best = block.winners.length ? 'Cheapest: ' + block.winners.map(function (store) {
-      var url = webLink_(info.urls[block.id + '|' + store]);
-      var name = escapeHtml_(store);
-      return url ? '<a href="' + escapeHtml_(url) + '">' + name + '</a>' : name;
-    }).join(' or ') + escapeHtml_(block.best.slice(block.winners.join(' or ').length)) : 'Not available';
-    return '<p style="margin:12px 0"><b>' + escapeHtml_(block.name) + '</b> x' + escapeHtml_(block.qty) +
-      '<br>★ ' + best + (block.others ? '<br><span style="color:#555">' + escapeHtml_(block.others) + '</span>' : '') +
-      '</p>';
-  }).join('');
-  var html = htmlPage_([
-    '<h2 style="font-size:19px">' + escapeHtml_(recommendation) + '</h2>',
-    order.length ? '<h3 style="font-size:16px">Order like this</h3>' + htmlList_(order.map(escapeHtml_)) : '',
-    '<h3 style="font-size:16px">Whole list, one store</h3>', htmlList_(storeLines.map(escapeHtml_)),
-    '<h3 style="font-size:16px">Item by item</h3>', itemsHtml,
-    '<h3 style="font-size:16px">Needs attention</h3>',
-    notes.length ? htmlList_(notes.map(escapeHtml_)) : '<p>Nothing.</p>',
-    '<p style="color:#555;font-size:13px">' + escapeHtml_(footer_(info)) + '<br><a href="' +
-      escapeHtml_(webLink_(info.sheetUrl)) + '">Open the Sheet</a></p>'
-  ]);
+  var html = emailHtml_(run, stores, info, notes);
 
   return {
     subject: 'Office supplies ' + info.dateText + ': ' + subjectLine_(run.comparison),

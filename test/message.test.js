@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { load } = require('./load');
 
 const app = load('providers/provider.js', 'providers/mock.js', 'logic/money.js', 'logic/packs.js', 'logic/validate.js',
-  'logic/fees.js', 'logic/compare.js', 'logic/mapping.js', 'logic/run.js', 'logic/report.js', 'logic/message.js');
+  'logic/fees.js', 'logic/compare.js', 'logic/mapping.js', 'logic/run.js', 'logic/report.js', 'logic/message.js', 'logic/email.js');
 
 const stores = ['Blinkit', 'Zepto'];
 const free = { handling: 0, deliveryFee: 0, freeDeliveryFrom: 0, smallCartFee: 0, smallCartBelow: 0, minimumOrder: '', verified: true };
