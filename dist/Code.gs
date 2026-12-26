@@ -880,7 +880,8 @@ function pickFound(item, rows) {
   rows.forEach(function (row) {
     if (row.status !== 'ok' || !row.productId) return;
     if (matchProduct(item, { name: row.name, brand: row.brand, packText: row.quantity }) !== 'match') return;
-    var have = nameWords_(row.name);
+    // Stores often leave the brand out of the name and give it separately.
+    var have = nameWords_((row.brand || '') + ' ' + row.name);
     if (wanted.every(function (word) { return have.indexOf(word) !== -1; })) good[row.productId] = row;
   });
   var ids = Object.keys(good);
@@ -949,10 +950,15 @@ function findLinks(input) {
     search.forEach(function (job) {
       var query = searchQuery_(job.item);
       var platform = apifyPlatform(job.link.store).toLowerCase();
-      var picked = pickFound(job.item, rows.filter(function (row) {
+      var mine = rows.filter(function (row) {
         return row.query === query && String(row.platform).toLowerCase() === platform;
-      }));
-      if (!picked.row) keep(emptyResult_(job, picked.note, input.checkedOn));
+      });
+      var picked = pickFound(job.item, mine);
+      var failed = mine.some(function (row) { return row.status === 'error'; });
+      if (!picked.row) {
+        var note = failed ? 'The store did not answer: run findProducts again' : picked.note;
+        keep(emptyResult_(job, note, input.checkedOn));
+      }
       else {
         var address = picked.row.url || apifyPlatform(job.link.store) + ':' + picked.row.productId;
         keep(filledLink_(job, picked.row, address, 'match', input.checkedOn));
@@ -1226,6 +1232,8 @@ function makePack_(value, unit, count) {
 /** @return {?Pack} */
 function parsePack(text) {
   var s = String(text == null ? '' : text).trim().toLowerCase().replace(/\s+/g, ' ');
+  // Stores add the kind of packet after the size, as in "750 g Pouch".
+  s = s.replace(/ (pouch|jar|box|bottle|carton|can|tin|packet)$/, '');
   var size = '(\\d+(?:\\.\\d+)?) ?([a-z]+)';
   var m;
 
@@ -1674,7 +1682,19 @@ function brandWords_(text) {
 }
 
 /**
- * @param {{brand: string, packValue: *, packUnit: string, packs: *}} item
+ * A store may give the product line as the brand ("Britannia Little Hearts").
+ * That counts only if the extra words are in the item's own name.
+ */
+function isProductLine_(brand, wanted, itemName) {
+  if (brand.indexOf(wanted + ' ') !== 0) return false;
+  var named = brandWords_(itemName).split(' ');
+  return brand.slice(wanted.length + 1).split(' ').every(function (word) {
+    return named.indexOf(word) !== -1;
+  });
+}
+
+/**
+ * @param {{name: string, brand: string, packValue: *, packUnit: string, packs: *}} item
  * @param {?{name: string, brand: ?string, packText: ?string}} found
  * @return {'match'|'pack_mismatch'|'brand_mismatch'|'unresolved'}
  */
@@ -1684,7 +1704,9 @@ function matchProduct(item, found) {
   var brand = brandWords_(found.brand);
   var name = brandWords_(found.name);
   if (!wanted || (!brand && !name)) return 'unresolved';
-  var sameBrand = brand ? brand === wanted : (name + ' ').indexOf(wanted + ' ') === 0;
+  var sameBrand = brand
+    ? brand === wanted || isProductLine_(brand, wanted, item.name)
+    : (name + ' ').indexOf(wanted + ' ') === 0;
   if (!sameBrand) return 'brand_mismatch';
   var pack = comparePacks(packFromParts(item.packValue, item.packUnit, item.packs), parsePack(found.packText));
   if (pack === 'mismatch') return 'pack_mismatch';

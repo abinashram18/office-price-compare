@@ -9,7 +9,19 @@ function brandWords_(text) {
 }
 
 /**
- * @param {{brand: string, packValue: *, packUnit: string, packs: *}} item
+ * A store may give the product line as the brand ("Britannia Little Hearts").
+ * That counts only if the extra words are in the item's own name.
+ */
+function isProductLine_(brand, wanted, itemName) {
+  if (brand.indexOf(wanted + ' ') !== 0) return false;
+  var named = brandWords_(itemName).split(' ');
+  return brand.slice(wanted.length + 1).split(' ').every(function (word) {
+    return named.indexOf(word) !== -1;
+  });
+}
+
+/**
+ * @param {{name: string, brand: string, packValue: *, packUnit: string, packs: *}} item
  * @param {?{name: string, brand: ?string, packText: ?string}} found
  * @return {'match'|'pack_mismatch'|'brand_mismatch'|'unresolved'}
  */
@@ -19,7 +31,9 @@ function matchProduct(item, found) {
   var brand = brandWords_(found.brand);
   var name = brandWords_(found.name);
   if (!wanted || (!brand && !name)) return 'unresolved';
-  var sameBrand = brand ? brand === wanted : (name + ' ').indexOf(wanted + ' ') === 0;
+  var sameBrand = brand
+    ? brand === wanted || isProductLine_(brand, wanted, item.name)
+    : (name + ' ').indexOf(wanted + ' ') === 0;
   if (!sameBrand) return 'brand_mismatch';
   var pack = comparePacks(packFromParts(item.packValue, item.packUnit, item.packs), parsePack(found.packText));
   if (pack === 'mismatch') return 'pack_mismatch';

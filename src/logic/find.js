@@ -19,7 +19,8 @@ function pickFound(item, rows) {
   rows.forEach(function (row) {
     if (row.status !== 'ok' || !row.productId) return;
     if (matchProduct(item, { name: row.name, brand: row.brand, packText: row.quantity }) !== 'match') return;
-    var have = nameWords_(row.name);
+    // Stores often leave the brand out of the name and give it separately.
+    var have = nameWords_((row.brand || '') + ' ' + row.name);
     if (wanted.every(function (word) { return have.indexOf(word) !== -1; })) good[row.productId] = row;
   });
   var ids = Object.keys(good);
@@ -88,10 +89,15 @@ function findLinks(input) {
     search.forEach(function (job) {
       var query = searchQuery_(job.item);
       var platform = apifyPlatform(job.link.store).toLowerCase();
-      var picked = pickFound(job.item, rows.filter(function (row) {
+      var mine = rows.filter(function (row) {
         return row.query === query && String(row.platform).toLowerCase() === platform;
-      }));
-      if (!picked.row) keep(emptyResult_(job, picked.note, input.checkedOn));
+      });
+      var picked = pickFound(job.item, mine);
+      var failed = mine.some(function (row) { return row.status === 'error'; });
+      if (!picked.row) {
+        var note = failed ? 'The store did not answer: run findProducts again' : picked.note;
+        keep(emptyResult_(job, note, input.checkedOn));
+      }
       else {
         var address = picked.row.url || apifyPlatform(job.link.store) + ':' + picked.row.productId;
         keep(filledLink_(job, picked.row, address, 'match', input.checkedOn));

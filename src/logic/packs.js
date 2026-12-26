@@ -30,6 +30,8 @@ function makePack_(value, unit, count) {
 /** @return {?Pack} */
 function parsePack(text) {
   var s = String(text == null ? '' : text).trim().toLowerCase().replace(/\s+/g, ' ');
+  // Stores add the kind of packet after the size, as in "750 g Pouch".
+  s = s.replace(/ (pouch|jar|box|bottle|carton|can|tin|packet)$/, '');
   var size = '(\\d+(?:\\.\\d+)?) ?([a-z]+)';
   var m;
 

@@ -7,15 +7,17 @@ the single file to paste into Apps Script. Setup steps are in the README.
 
 ## Tested and not tested
 `npm test` passes. Every outside service in the tests is a stand-in.
-**Never run against real Apify, Telegram, MailApp or real triggers.** The owner's
-Sheet was set up with an earlier version of the code; the new version adds two
-permissions and no columns.
+First real runs, 26 Dec 2026: setup, the test email and `runNow` worked, and
+`findProducts` returned real rows. Its first matching marked all 25 rows "Not
+found"; three causes were fixed and are covered by tests on those rows
+(`test/fixtures/apify-search.json`). Telegram, the daily trigger and a priced
+check have not run for real.
 
 ## Check at the first real run
-- The `quantity` text each store returns. `logic/packs.js` accepts forms such as
-  `48 g`, `1 L` and `2 x 48 g`; anything else shows as "pack size does not match".
-- That rows come back with `platform` equal to the input names (`BlinkIt`,
-  `Zepto`, `Swiggy`, `BigBasket`, `Minutes`) and search rows with `query`.
+- Zepto returned nothing for four of five searches. The cause is not known.
+- No search result had Bingo! Achaari Masti in 117 g (100 g and 2 x 56 g only),
+  and only BigBasket had Lay's in 48 g.
+- That `items` mode rows look like the search rows.
 - That Apify accepts the small `maxTotalChargeUsd` cap on each run.
 - That a pasted `instamart.in` link resolves.
 - Prices against the apps at the office location.

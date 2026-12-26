@@ -62,3 +62,10 @@ test('unit price is per kg, per litre or per piece', () => {
   assert.deepEqual(plain(app.unitPrice(6000, app.parsePack('6 pcs'))), { paise: 1000, per: 'piece' });
   assert.equal(app.unitPrice(6000, null), null);
 });
+
+test('a packaging word after the size is ignored', () => {
+  for (const [text, same] of [['750 g Pouch', '750 g'], ['1 kg Jar', '1 kg'], ['500 g pouch', '500 g']]) {
+    assert.deepEqual(parse(text), parse(same), text);
+  }
+  assert.equal(parse('1 Combo'), null);
+});

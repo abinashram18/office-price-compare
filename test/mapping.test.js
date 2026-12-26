@@ -74,3 +74,9 @@ test('text that could run as a formula is stored as plain text', () => {
   assert.equal(app.safeCell(65), 65);
   assert.equal(app.safeCell(null), '');
 });
+
+test('a store brand that also names the product line is the same brand', () => {
+  const hearts = { name: 'Britannia Little Hearts Classic', brand: 'Britannia', packValue: 79, packUnit: 'g', packs: 1 };
+  assert.equal(app.matchProduct(hearts, { name: 'Classic', brand: 'Britannia Little Hearts', packText: '79 g' }), 'match');
+  assert.equal(app.matchProduct(hearts, { name: 'Classic', brand: 'Britanniana', packText: '79 g' }), 'brand_mismatch');
+});

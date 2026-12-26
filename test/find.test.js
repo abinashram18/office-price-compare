@@ -84,3 +84,46 @@ test('stops starting new lookups when time is short', () => {
   });
   assert.equal(updates.length, 0);
 });
+
+// Real search results from the actor, 26 Dec 2026, with the location removed.
+const real = require('./fixtures/apify-search.json');
+const catalogue = [
+  ["Kellogg's Muesli Fruit, Nut & Seeds", "Kellogg's", 750, 'g'], ['Bingo! Mad Angles Achaari Masti', 'Bingo!', 117, 'g'],
+  ["Lay's India's Magic Masala", "Lay's", 48, 'g'], ['Britannia Little Hearts Classic', 'Britannia', 79, 'g'], ['Amul Taaza Toned Milk', 'Amul', 1, 'L'],
+].map(([name, brand, packValue, packUnit], i) => ({ itemId: `I${i + 1}`, active: true, name, brand, packValue, packUnit, packs: 1 }));
+function pickReal(item, platform) {
+  const query = `${item.name} ${item.packValue} ${item.packUnit}`;
+  return app.pickFound(item, real.filter((r) => r.query === query && r.platform === platform));
+}
+
+test('finds real products whose names leave out the brand, or whose pack says Pouch', () => {
+  const [muesli, , lays, hearts, milk] = catalogue;
+  for (const platform of ['BlinkIt', 'Swiggy', 'BigBasket', 'Minutes']) {
+    assert.equal(pickReal(muesli, platform).row?.brand, "Kellogg's", `muesli ${platform}`);
+    assert.match(pickReal(hearts, platform).row?.name || '', /Classic/, `hearts ${platform}`);
+  }
+  for (const platform of ['BlinkIt', 'Zepto', 'Swiggy', 'BigBasket']) {
+    assert.match(pickReal(milk, platform).row?.name || '', /Taaza/, `milk ${platform}`);
+  }
+  assert.equal(pickReal(lays, 'BigBasket').row?.quantity, '48 g');
+});
+
+test('real results never give a different brand, size or flavour', () => {
+  for (const item of catalogue) {
+    for (const platform of ['BlinkIt', 'Zepto', 'Swiggy', 'BigBasket', 'Minutes']) {
+      const { row } = pickReal(item, platform);
+      if (!row) continue;
+      const wantedGrams = item.packUnit === 'L' ? /^1 ?(l|ltr)$/i : new RegExp(`^${item.packValue} g( Pouch)?$`);
+      assert.match(row.quantity, wantedGrams, `${item.name} ${platform}`);
+      assert.ok(row.brand.toLowerCase().startsWith(item.brand.toLowerCase().replace('!', '')), row.brand);
+    }
+  }
+  assert.equal(pickReal(catalogue[1], 'Swiggy').row, null, 'only 100 g packs are sold');
+  assert.equal(pickReal(catalogue[2], 'Swiggy').row, null, 'only 52.9 g is sold');
+});
+
+test('a store that failed is not reported as not selling the item', () => {
+  const { updates } = run([emptyLink('I3', 'Blinkit', 2)],
+    () => [{ status: 'error', platform: 'BlinkIt', query: "Lay's India's Magic Masala 48 g", error: 'timeout' }]);
+  assert.match(updates[0].nameFound, /did not answer/);
+});
